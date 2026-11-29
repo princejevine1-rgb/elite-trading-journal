@@ -659,26 +659,21 @@ function getLocalDayNumber(dateObj) {
 function getReshuffledCycleVerse(bank, dayNumber) {
   const len = bank.length;
   if (len === 0) return null;
-
   const normalizedDay = Math.max(0, dayNumber);
   const cycleIndex = Math.floor(normalizedDay / len);
   const positionInCycle = ((normalizedDay % len) + len) % len;
-
   const indices = Array.from({ length: len }, (_, i) => i);
   let state = (cycleIndex + 1) * 2654435761;
-
   const nextRand = () => {
     state = (state + 0x6d2b79f5) >>> 0;
     let t = Math.imul(state ^ (state >>> 15), 1 | state);
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-
   for (let i = len - 1; i > 0; i--) {
     const j = Math.floor(nextRand() * (i + 1));
     [indices[i], indices[j]] = [indices[j], indices[i]];
   }
-
   return bank[indices[positionInCycle]];
 }
 
@@ -687,6 +682,33 @@ function classifyServerType(serverName = '') {
   if (lower.includes('demo') || lower.includes('trial')) return 'Demo';
   if (lower.includes('ftmo') || lower.includes('funding') || lower.includes('prop')) return 'Prop / Live';
   return 'Live';
+}
+
+async function extractEdgeFunctionError(data, error, fallbackMessage) {
+  if (data?.error) return String(data.error);
+  if (error?.context) {
+    try {
+      if (typeof error.context.json === 'function') {
+        const parsed = await error.context.json();
+        if (parsed?.error) return String(parsed.error);
+        if (parsed?.message) return String(parsed.message);
+      } else if (typeof error.context.text === 'function') {
+        const rawText = await error.context.text();
+        if (rawText) {
+          try {
+            const parsed = JSON.parse(rawText);
+            if (parsed?.error) return String(parsed.error);
+            if (parsed?.message) return String(parsed.message);
+          } catch {
+            return rawText;
+          }
+        }
+      }
+    } catch {
+      // Fall through to standard error message
+    }
+  }
+  return error?.message || fallbackMessage;
 }
 
 function BrokerServerDropdown({ value, onChange, onDropdownStateChange, required = false }) {
@@ -988,7 +1010,6 @@ export default function App() {
   }, [session?.user?.id, todayLocalStr]);
 
   const localDayNumber = useMemo(() => getLocalDayNumber(now), [now]);
-
   const verseOfTheDay = useMemo(
     () => getReshuffledCycleVerse(TRADING_VOTD_BANK, localDayNumber),
     [localDayNumber]
@@ -1091,7 +1112,6 @@ export default function App() {
       setDataLoading(false);
     };
     fetchCloudData();
-
     const channel = supabase
       .channel('trades-realtime')
       .on(
@@ -1102,7 +1122,6 @@ export default function App() {
         }
       )
       .subscribe();
-
     return () => {
       supabase.removeChannel(channel);
     };
@@ -1130,7 +1149,12 @@ export default function App() {
       });
       if (error || data?.error) {
         if (!silent) {
-          setSyncMessage(data?.error || error?.message || 'MT5 sync pending...');
+          const detailedMsg = await extractEdgeFunctionError(
+            data,
+            error,
+            'MT5 sync pending...'
+          );
+          setSyncMessage(detailedMsg);
         }
       } else {
         if (data?.account) {
@@ -1203,15 +1227,10 @@ export default function App() {
       rawZoneLabel && !/^GMT[+-]?\d/i.test(rawZoneLabel) && !/^UTC[+-]?\d/i.test(rawZoneLabel)
         ? rawZoneLabel
         : rawZoneLabel || resolvedTimeZone;
-
     const timeString = `${hourPart}:${minutePart}:${secondPart}`;
 
-    // Global FX market hours in UTC:
-    // Forex opens Sunday 22:00 UTC and closes Friday 22:00 UTC
-    // Sydney: 22:00–07:00 UTC | Tokyo: 00:00–09:00 UTC | London: 08:00–17:00 UTC | New York: 13:00–22:00 UTC
     const utcDay = now.getUTCDay();
     const utcHour = now.getUTCHours();
-
     const isWeekendClosed =
       utcDay === 6 ||
       (utcDay === 0 && utcHour < 22) ||
@@ -1365,7 +1384,6 @@ export default function App() {
     }
 
     setAccountCreating(true);
-
     const { data: existingAccounts, error: checkErr } = await supabase
       .from('trading_accounts')
       .select('id, mt5_login')
@@ -1411,7 +1429,6 @@ export default function App() {
     }
 
     let finalAccount = createdAcc;
-
     if (enableMt5Sync) {
       const { data: connectData, error: connectErr } = await supabase.functions.invoke(
         'mt5-sync',
@@ -1428,11 +1445,12 @@ export default function App() {
       );
 
       if (connectErr || connectData?.error) {
-        setAccountError(
-          connectData?.error ||
-            connectErr?.message ||
-            'Account saved, but MT5 connection failed.'
+        const detailedError = await extractEdgeFunctionError(
+          connectData,
+          connectErr,
+          'Account saved, but MT5 connection failed.'
         );
+        setAccountError(detailedError);
         setAccounts((prev) => [...prev, createdAcc]);
         setActiveAccountId(createdAcc.id);
         setMt5InvestorPassword('');
@@ -1645,7 +1663,6 @@ export default function App() {
                 : 'Sign in to access your synced trading accounts'}
             </p>
           </div>
-
           <form onSubmit={handleAuthSubmit} className="space-y-4">
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">Email</label>
@@ -1661,7 +1678,6 @@ export default function App() {
                 />
               </div>
             </div>
-
             <div>
               <label className="block text-xs font-medium text-zinc-400 mb-1.5">Password</label>
               <div className="relative">
@@ -1677,13 +1693,11 @@ export default function App() {
                 />
               </div>
             </div>
-
             {authError && (
               <p className="text-xs text-rose-400 bg-rose-500/10 border border-rose-500/20 rounded-lg px-3 py-2">
                 {authError}
               </p>
             )}
-
             <button
               type="submit"
               disabled={authSubmitting}
@@ -1692,7 +1706,6 @@ export default function App() {
               {authSubmitting ? 'Please wait...' : isSignUp ? 'Create Profile' : 'Sign In'}
             </button>
           </form>
-
           <div className="text-center">
             <button
               type="button"
@@ -1781,11 +1794,8 @@ export default function App() {
                       <X className="w-3.5 h-3.5" />
                     </button>
                   </div>
-
                   <div className="mt-3 space-y-2.5 text-xs leading-relaxed">
-                    <p className="text-zinc-200">
-                      {verseOfTheDay.paraphrase}
-                    </p>
+                    <p className="text-zinc-200">{verseOfTheDay.paraphrase}</p>
                     <div className="rounded-2xl bg-emerald-500/[0.07] border border-emerald-500/20 px-3 py-2 text-[11px] text-emerald-200/95">
                       <span className="font-semibold text-emerald-300">Trading Edge: </span>
                       {verseOfTheDay.tradingApplication}
@@ -1845,7 +1855,6 @@ export default function App() {
                 </div>
               )}
             </div>
-
             <div className="flex items-center gap-2 text-xs lg:text-sm font-medium text-zinc-300">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
@@ -1857,7 +1866,6 @@ export default function App() {
               <span>{localTimeData.sessionName}</span>
             </div>
           </div>
-
           <div className="border-b border-zinc-800/80 pt-1" />
         </header>
 
@@ -1901,7 +1909,6 @@ export default function App() {
                   }`}
                 />
               </button>
-
               <button
                 type="button"
                 onClick={openAddAccountModal}
@@ -2316,6 +2323,7 @@ export default function App() {
                       const isPos = hasPnl && cell.pnl > 0;
                       const isNeg = hasPnl && cell.pnl < 0;
                       const isToday = cell.dateStr === todayLocalStr;
+
                       return (
                         <div
                           key={cell.key}
