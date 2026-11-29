@@ -33,7 +33,9 @@ const KNOWN_MT5_SERVERS = [
   { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Real2', type: 'Live' },
   { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Real3', type: 'Live' },
   { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Real7', type: 'Live' },
+  { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Real8', type: 'Live' },
   { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Trial', type: 'Demo' },
+  { broker: 'Exness Technologies Ltd', server: 'Exness-MT5Trial9', type: 'Demo' },
   { broker: 'FTMO Global Markets', server: 'FTMO-Server', type: 'Prop / Live' },
   { broker: 'FTMO Global Markets', server: 'FTMO-Server2', type: 'Prop / Live' },
   { broker: 'FTMO Global Markets', server: 'FTMO-Server3', type: 'Prop / Live' },
@@ -684,6 +686,11 @@ function classifyServerType(serverName = '') {
   return 'Live';
 }
 
+function isValidMetaApiUuid(value) {
+  const id = String(value || '').trim();
+  return Boolean(id) && !/^\d+$/.test(id);
+}
+
 async function extractEdgeFunctionError(data, error, fallbackMessage) {
   if (data?.error) return String(data.error);
   if (error?.context) {
@@ -846,7 +853,7 @@ function BrokerServerDropdown({ value, onChange, onDropdownStateChange, required
             }
           }}
           onKeyDown={handleKeyDown}
-          placeholder="e.g. Cosmo Markets..."
+          placeholder="e.g. Exness-MT5Trial9 or Exness-MT5Real8"
           autoComplete="off"
           className="w-full bg-zinc-900 border border-zinc-800 rounded-lg pl-8 pr-8 py-2 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-emerald-500 transition-colors"
         />
@@ -1063,11 +1070,13 @@ export default function App() {
       setSession(session);
       setAuthLoading(false);
     });
+
     const {
       data: { subscription },
     } = supabase.auth.onAuthStateChange((_event, session) => {
       setSession(session);
     });
+
     return () => subscription.unsubscribe();
   }, []);
 
@@ -1097,6 +1106,7 @@ export default function App() {
       setActiveAccountId('');
       return;
     }
+
     const fetchCloudData = async () => {
       setDataLoading(true);
       const fetchedAccounts = await refreshAccounts();
@@ -1111,7 +1121,9 @@ export default function App() {
       }
       setDataLoading(false);
     };
+
     fetchCloudData();
+
     const channel = supabase
       .channel('trades-realtime')
       .on(
@@ -1122,6 +1134,7 @@ export default function App() {
         }
       )
       .subscribe();
+
     return () => {
       supabase.removeChannel(channel);
     };
@@ -1142,18 +1155,34 @@ export default function App() {
   const triggerMt5Sync = useCallback(
     async (targetAccountId, silent = false) => {
       if (!targetAccountId) return;
+
+      const targetAcc = accounts.find((a) => a.id === targetAccountId);
+      if (!isValidMetaApiUuid(targetAcc?.metaapi_account_id)) {
+        if (!silent) {
+          setSyncMessage(
+            'This account has no valid MetaApi UUID. Delete it and re-connect with your investor password.'
+          );
+        }
+        return;
+      }
+
       setIsSyncingMt5(true);
       if (!silent) setSyncMessage('');
+
       const { data, error } = await supabase.functions.invoke('mt5-sync', {
-        body: { action: 'sync', accountId: targetAccountId },
+        body: {
+          action: 'sync',
+          accountId: targetAccountId,
+        },
       });
+
       if (error || data?.error) {
+        const detailedMsg = await extractEdgeFunctionError(
+          data,
+          error,
+          'MT5 sync pending...'
+        );
         if (!silent) {
-          const detailedMsg = await extractEdgeFunctionError(
-            data,
-            error,
-            'MT5 sync pending...'
-          );
           setSyncMessage(detailedMsg);
         }
       } else {
@@ -1185,21 +1214,31 @@ export default function App() {
       }
       setIsSyncingMt5(false);
     },
-    [refreshAccounts, refreshTrades]
+    [accounts, refreshAccounts, refreshTrades]
   );
 
-  // Auto-sync whenever an MT5-linked account becomes active + poll every 60s
+  // Auto-sync whenever an MT5-linked account with a valid UUID becomes active + poll every 60s
   useEffect(() => {
-    if (!activeAccount?.auto_sync_enabled || !activeAccount?.metaapi_account_id) {
+    if (
+      !activeAccount?.auto_sync_enabled ||
+      !isValidMetaApiUuid(activeAccount?.metaapi_account_id)
+    ) {
       setSyncMessage('');
       return;
     }
+
     triggerMt5Sync(activeAccount.id, true);
     const interval = setInterval(() => {
       triggerMt5Sync(activeAccount.id, true);
     }, 60000);
+
     return () => clearInterval(interval);
-  }, [activeAccount, triggerMt5Sync]);
+  }, [
+    activeAccount?.id,
+    activeAccount?.auto_sync_enabled,
+    activeAccount?.metaapi_account_id,
+    triggerMt5Sync,
+  ]);
 
   const traderName =
     session?.user?.user_metadata?.trader_name ||
@@ -1368,8 +1407,8 @@ export default function App() {
 
     const cleanLogin = mt5Login.trim();
     const cleanServer = mt5Server.trim();
-    if (!cleanLogin || !cleanServer || !session?.user) return;
 
+    if (!cleanLogin || !cleanServer || !session?.user) return;
     if (enableMt5Sync && !mt5InvestorPassword) {
       setAccountError('Enter your MT5 Investor Password for auto-sync.');
       return;
@@ -1384,6 +1423,7 @@ export default function App() {
     }
 
     setAccountCreating(true);
+
     const { data: existingAccounts, error: checkErr } = await supabase
       .from('trading_accounts')
       .select('id, mt5_login')
@@ -1398,6 +1438,7 @@ export default function App() {
     }
 
     const autoName = `${cleanServer.split('-')[0]} • ${cleanLogin}`;
+
     const { data: createdAcc, error: insertErr } = await supabase
       .from('trading_accounts')
       .insert([
@@ -1429,6 +1470,7 @@ export default function App() {
     }
 
     let finalAccount = createdAcc;
+
     if (enableMt5Sync) {
       const { data: connectData, error: connectErr } = await supabase.functions.invoke(
         'mt5-sync',
@@ -1458,12 +1500,18 @@ export default function App() {
         return;
       }
 
+      const resolvedUuid =
+        connectData?.metaapiAccountId ||
+        connectData?.account?.metaapi_account_id ||
+        createdAcc.metaapi_account_id ||
+        null;
+
       finalAccount = {
         ...createdAcc,
         ...(connectData?.account || {}),
         mt5_login: cleanLogin,
         mt5_server: cleanServer,
-        metaapi_account_id: connectData.metaapiAccountId ?? createdAcc.metaapi_account_id,
+        metaapi_account_id: resolvedUuid,
         auto_sync_enabled: true,
       };
     }
@@ -1507,6 +1555,7 @@ export default function App() {
       : hasLiveBalance
       ? Number(activeAccount.balance)
       : initial + netPnl;
+
     const totalTrades = accountTrades.length;
     const winningTrades = accountTrades.filter((t) => Number(t.pnl) > 0).length;
     const winRate = totalTrades > 0 ? Math.round((winningTrades / totalTrades) * 100) : 0;
@@ -1557,11 +1606,12 @@ export default function App() {
     const monthName = currentDate.toLocaleString(undefined, { month: 'long' });
     const firstDayOfWeek = new Date(year, month, 1).getDay();
     const daysInMonth = new Date(year, month + 1, 0).getDate();
-
     const flatCells = [];
+
     for (let i = 0; i < firstDayOfWeek; i++) {
       flatCells.push({ type: 'empty', key: `empty-start-${i}` });
     }
+
     for (let day = 1; day <= daysInMonth; day++) {
       const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(day).padStart(
         2,
@@ -1578,6 +1628,7 @@ export default function App() {
         tradeCount,
       });
     }
+
     while (flatCells.length % 7 !== 0) {
       flatCells.push({ type: 'empty', key: `empty-end-${flatCells.length}` });
     }
@@ -1855,6 +1906,7 @@ export default function App() {
                 </div>
               )}
             </div>
+
             <div className="flex items-center gap-2 text-xs lg:text-sm font-medium text-zinc-300">
               <span
                 className={`w-2.5 h-2.5 rounded-full ${
@@ -1866,6 +1918,7 @@ export default function App() {
               <span>{localTimeData.sessionName}</span>
             </div>
           </div>
+
           <div className="border-b border-zinc-800/80 pt-1" />
         </header>
 
@@ -1909,6 +1962,7 @@ export default function App() {
                   }`}
                 />
               </button>
+
               <button
                 type="button"
                 onClick={openAddAccountModal}
@@ -2323,7 +2377,6 @@ export default function App() {
                       const isPos = hasPnl && cell.pnl > 0;
                       const isNeg = hasPnl && cell.pnl < 0;
                       const isToday = cell.dateStr === todayLocalStr;
-
                       return (
                         <div
                           key={cell.key}
@@ -2369,7 +2422,6 @@ export default function App() {
                         </div>
                       );
                     })}
-
                     <div
                       className={`h-14 sm:h-16 md:h-20 lg:h-24 rounded-xl border p-1.5 sm:p-2 lg:p-2.5 flex flex-col justify-between transition-colors ${
                         weekIsPos
